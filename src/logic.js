@@ -578,12 +578,10 @@ export function swapStallReason(swap, todayStr, horizonDays = SWAP_HORIZON_DAYS)
  *
  * A swap is an exception to an agreement between two specific people — the
  * `parent_a_id` and `parent_b_id` of the child's agreed version — so those are
- * the only two who can make one. This is the app's check, and it is NOT the
- * enforcement: `swap_requests` is `party_scoped` and the agreement runs in
- * `members` mode, so the hub will lock a swap between the requester and
- * whichever member the request names. Until the hub can pin an exception's
- * parties to the version it excepts, this keeps the app from ever CREATING or
- * COUNTERSIGNING such a swap, and makes one created some other way say so on
+ * the only two who can make one. The hub enforces it: it refuses the last
+ * signature unless both parents on the agreed version are the ones signing and
+ * the days go to one of them. This check keeps the app from asking for a swap
+ * the hub would refuse, and makes one locked before the hub checked say so on
  * its face rather than read as an ordinary confirmed swap.
  */
 export function swapPartyIssue(swap, schedule) {

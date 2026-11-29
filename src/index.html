@@ -1061,8 +1061,8 @@
       const mine = me && s.requester_id === me.id;
       const iAmResponder = me && s.responder_id === me.id;
       const badge = { pending: "b-pending", locked: "b-locked", declined: "b-declined", cancelled: "b-cancelled" }[s.status];
-      // App-side only — see swapPartyIssue. Checked against the version in
-      // force, and only where there is one to check against.
+      // See swapPartyIssue. Checked against the version in force, and only
+      // where there is one to check against.
       const sch = agreedVersion(versions, s.child_id);
       const partyIssue = sch && (s.status === "pending" || s.status === "locked") ? swapPartyIssue(s, sch) : null;
       const stalled = swapIsStalled(s);
@@ -3681,8 +3681,8 @@
       const note = modalEl.querySelector("#s-note").value.trim() || null;
       const responder_id = partnerId;
       // `schedule` makes this refuse a swap whose other party is not the
-      // child's other parent on the agreed version. That is the app declining
-      // to create one — NOT what stops one: see swapPartyIssue in logic.js.
+      // child's other parent on the agreed version. The hub
+      // refuses to lock one anyway: see swapPartyIssue in logic.js.
       const v = validateSwap({ requester_id: me?.id, responder_id, child_id, start_date, end_date, to_parent_id }, todayStr(),
         { schedule: swappableSchedules().find(sch => sch.child_id === child_id) ?? null });
       if (!v.ok) { hubAlert(v.error); return; }
@@ -3718,7 +3718,7 @@
     async function onAgree(id) {
       const s = swaps.find(x => x.id === id); if (!s) return;
       // The card does not offer the button in this state; this is for a click
-      // that was already on its way. App-side only, like the card.
+      // that was already on its way. The hub checks it too.
       const sch = agreedVersion(versions, s.child_id);
       if (sch && swapPartyIssue(s, sch)) { hubAlert(swapPartyIssue(s, sch)); return; }
       try {
