@@ -161,7 +161,7 @@
       CYCLE_PRESETS, nameForCycle, presetForCycle, cycleAnchorHint, parseCycleInput,
       calendarCell, monthBounds, CUSTODY_LOOKBACK_DAYS, scheduleHasEnded,
       SWAP_HORIZON_DAYS, swapIsStalled, swapStallReason, swapPartyIssue,
-      versionSignatures, unilateralStance, scheduleSnapshot, childrenOpenForNewSchedule, timeZoneChoices, timeZoneDefaultSource,
+      versionSignatures, holidayApplies, retagHolidayRules, unilateralStance, scheduleSnapshot, childrenOpenForNewSchedule, timeZoneChoices, timeZoneDefaultSource,
       fmtHandoffDay as fmtHandoffDayFrom, fmtExchangeTime,
       CHECKIN_KIND, groupExchanges, transitionTimeZone, exchangeCheckins, collapseByExchange, localDateTime, minutesFromAgreed,
       describeArrival, joinPhrases,
@@ -1072,7 +1072,7 @@
         // Never offer to countersign it. A way out stays for whoever is party
         // to it; once locked there is none the app can offer, so it says so.
         notice = s.status === "locked"
-          ? `This is confirmed and on the calendar, but it is not an ordinary swap. ${partyIssue} `
+          ? `This was confirmed, but it does not apply to the current schedule. ${partyIssue} `
             + `The parents on ${memberName(s.child_id)}'s schedule are ${memberName(sch.parent_a_id)} and ${memberName(sch.parent_b_id)}.`
           : partyIssue;
         if (s.status === "pending") {
@@ -1251,6 +1251,12 @@
       // An agreed schedule with no rules is a retired one: nothing is in force,
       // and it is still the version a new proposal must be written against.
       const inForce = agreed && parseHolidayRules(agreed.rules).length ? agreed : null;
+      // Agreed, but held back until both parents have signed it.
+      const sch = agreedVersion(versions, cid);
+      const waiting = !!inForce && !!sch && !holidayApplies(sch, inForce);
+      // What it waits for: the missing signature, or a new version when
+      // signing this one could not help (it names, or was signed by, others).
+      const canStillSign = waiting && versionSignatures(inForce) !== "both" && sameParents(sch, inForce);
       const pending = openAmendment(holidayVersions, cid);
       const pendingEnds = pending && !parseHolidayRules(pending.rules).length;
       const mine = pending?.proposed_by === me?.id;
@@ -1272,7 +1278,7 @@
               ? `<p class="muted">This names no days. Once countersigned, every day follows the regular rotation.</p>`
               : holidayRulesHtml(pending)}
             <p class="muted" style="margin:8px 0 0">${stance === "awaiting_them"
-              ? `Waiting for your co-parent to countersign. ${inForce ? "The holiday schedule in force stays as it is until they do." : "Nothing changes until they do."}`
+              ? `Waiting for your co-parent to countersign. ${inForce && !waiting ? "The holiday schedule in force stays as it is until they do." : "Nothing changes until they do."}`
               : "This takes effect only once you countersign it."}</p>
             <div class="row" style="margin-top:8px;gap:8px">
               ${canSignAmendment(pending, me?.id, signedElsewhere.has(pending.id))
@@ -1284,16 +1290,24 @@
           <div class="card" data-testid="holiday-agreed">
             <div class="spread">
               <strong>${esc(memberName(cid))}'s holiday schedule</strong>
-              <span class="badge b-locked">In force</span>
+              <span class="badge ${waiting ? "b-pending" : "b-locked"}" data-testid="holiday-state">${canStillSign ? "Not in use yet" : waiting ? "Not in use" : "In force"}</span>
             </div>
-            <div class="muted">${versionSignatures(agreed) === "both"
+            ${waiting && !canStillSign ? `<div class="muted" data-testid="holiday-replace" style="margin-bottom:8px">${glyph("warning")} This isn't signed by
+              both parents on ${esc(memberName(cid))}'s current schedule, so every day follows the schedule. Propose changes so you can both
+              sign a new one.</div>` : ""}
+            ${canStillSign ? `<div class="muted" data-testid="holiday-waiting" style="margin-bottom:8px">${glyph("hourglass")} Waiting for the other
+              parent's signature. Only one parent has signed this, and you have both signed ${esc(memberName(cid))}'s schedule, so every day
+              follows the schedule until you have both signed this too.</div>` : ""}
+            <div class="muted">${waiting
+              ? `Agreed ${esc(fmtDateTime(agreed.agreed_at))}${versionSignatures(agreed) === "both" ? "" : " on one parent's signature"}`
+              : versionSignatures(agreed) === "both"
               ? (agreed.countersigned_at
                 ? `In force since ${esc(fmtDateTime(agreed.agreed_at))} · countersigned ${esc(fmtDateTime(agreed.countersigned_at))}`
                 : `Countersigned ${esc(fmtDateTime(agreed.agreed_at))}`)
               : `In force since ${esc(fmtDateTime(agreed.agreed_at))} on one parent's signature — nobody else was here to countersign it`}</div>
             ${holidayRulesHtml(agreed)}
-            ${unilateralStance(agreed, me?.id) === "unsigned_parent" ? `
-              <div class="muted" style="margin-top:8px">${glyph("warning")} ${esc(agreed.proposed_by ? memberName(agreed.proposed_by) : "The other parent")} put this in force
+            ${(!waiting || canStillSign) && unilateralStance(agreed, me?.id) === "unsigned_parent" ? `
+              <div class="muted" style="margin-top:8px">${glyph("warning")} ${esc(agreed.proposed_by ? memberName(agreed.proposed_by) : "The other parent")} ${waiting ? "agreed this" : "put this in force"}
                 on their signature alone. You have not signed it — countersign it if it is what you agreed, or propose changes.</div>
               <div class="row" style="margin-top:8px"><button class="btn btn-primary btn-sm" data-latesignhol="${esc(agreed.id)}">Countersign</button></div>` : ""}
           </div>` : (pending ? "" : `
@@ -1313,8 +1327,9 @@
     /** The editor's working list: the agreed rules (ticked), then every preset
      *  not already among them (ticked by its own default only on a first
      *  schedule — a change starts from what is in force, nothing more). */
-    function holidayEditorRows(agreed) {
-      const current = agreed ? parseHolidayRules(agreed.rules) : [];
+    function holidayEditorRows(agreed, parents) {
+      const current = agreed
+        ? retagHolidayRules(parseHolidayRules(agreed.rules), [agreed.parent_a_id, agreed.parent_b_id], parents) : [];
       const have = new Set(current.map(r => r.id));
       return [
         ...current.map(r => ({ ...r, on: true })),
@@ -1327,14 +1342,20 @@
       ];
     }
 
+    /** Whether two agreements name the same two parents, in either order. */
+    function sameParents(one, other) {
+      return [one.parent_a_id, one.parent_b_id].every(id => id === other.parent_a_id || id === other.parent_b_id);
+    }
+
     function openHolidayModal(childId, agreed) {
       const sch = schedules.find(s => s.child_id === childId);
       if (!sch) { hubAlert("Agree a custody schedule for this child first."); return; }
       // The parents named on the holiday schedule are its own terms: those in
-      // force on it already, or the standing schedule's for a first one.
-      const parent_a_id = agreed?.parent_a_id ?? sch.parent_a_id;
-      const parent_b_id = agreed?.parent_b_id ?? sch.parent_b_id;
-      const rows = holidayEditorRows(agreed);
+      // force on it already, or the standing schedule's for a first one, or
+      // when it names someone who is not one of the schedule's parents.
+      const named = agreed && sameParents(sch, agreed) ? agreed : sch;
+      const { parent_a_id, parent_b_id } = named;
+      const rows = holidayEditorRows(agreed, [parent_a_id, parent_b_id]);
       // A retired schedule (agreed, no rules) is still the version a proposal is
       // written against, but there is nothing in force to change or to end.
       const inForce = !!agreed && parseHolidayRules(agreed.rules).length > 0;
@@ -1476,7 +1497,12 @@
             household_a_agreed: 1, household_b_agreed: 0, agreed_at: new Date().toISOString() });
         }
         closeModal(); render();
-        announceProposal(result);
+        // Locked on one signature, but held back: both signed the schedule.
+        const standing = agreedVersion(versions, terms.child_id);
+        const held = result.locked && !!standing && input.rules.length > 0
+          && !holidayApplies(standing, agreedVersion(holidayVersions, terms.child_id));
+        if (held) hubAlert("This was saved with your signature, but it is not in use yet. It applies once the other parent signs it too.");
+        else announceProposal(result);
         // An empty document ends the schedule; telling the other parent that a
         // schedule was "proposed" would have them open it expecting holidays.
         const ending = !input.rules.length;
@@ -1488,8 +1514,9 @@
               : `${me?.name} proposed ending the holiday schedule for ${kid}. It ends once you countersign.`,
             { view: "holidays" });
         } else {
-          notifySchedule(result.locked ? "Holiday schedule in force" : "Holiday schedule proposed",
-            result.locked
+          notifySchedule(held ? "Holiday schedule waiting for you" : result.locked ? "Holiday schedule in force" : "Holiday schedule proposed",
+            held ? `${me?.name} signed a holiday schedule for ${kid}. It applies once you sign it too.`
+              : result.locked
               ? `${me?.name} set a holiday schedule for ${kid}.`
               : `${me?.name} proposed a holiday schedule for ${kid}. It takes effect once you countersign it.`,
             { view: "holidays" });
@@ -1545,21 +1572,26 @@
     }
 
     // Sign a holiday schedule that is ALREADY in force on the other parent's
-    // signature alone. Same rules as onCountersignInForce: nothing about the
-    // schedule changes, the terms go back with the signature so the hub can
+    // signature alone. Same rules as onCountersignInForce: the terms do not
+    // change (a held-back schedule starts to apply, and the hub saves those
+    // days with the signature), the terms go back with it so the hub can
     // refuse a stale screen, and there is no declining — only proposing changes.
     async function onCountersignHolidayInForce(id) {
       const holiday = holidayVersions.find(v => v.id === id);
       if (!holiday) return;
+      const sch = agreedVersion(versions, holiday.child_id);
+      const waiting = !!sch && !holidayApplies(sch, holiday);
       const ok = await hubConfirm({
         message: `Countersign ${memberName(holiday.child_id)}'s holiday schedule?`,
-        description: "It is already in force and stays exactly as it is; this records that you agree to it. "
+        description: (waiting
+          ? "It is not in use yet. Once you sign it, its days change on the calendar straight away. "
+          : "It is already in force and stays exactly as it is; this records that you agree to it. ")
           + "If it is not what you agreed, cancel and propose changes instead.",
         confirmLabel: "Countersign",
       });
       if (!ok) return;
       const notifyCountersigned = () => notifySchedule("Holiday schedule countersigned",
-        `${me?.name} countersigned ${memberName(holiday.child_id)}'s holiday schedule. It was already in force and has not changed.`,
+        `${me?.name} countersigned ${memberName(holiday.child_id)}'s holiday schedule. ${waiting ? "It's now in force." : "It was already in force and has not changed."}`,
         { view: "holidays" });
       try {
         const result = await agreeHoliday(id, true, undefined, holidaySnapshot(holiday));
@@ -3544,12 +3576,26 @@
      */
     const signedElsewhere = new Set();
 
+    /** Whether this child has holidays that apply to the schedule in force. */
+    function holidayInUse(childId) {
+      const sch = agreedVersion(versions, childId), holiday = agreedVersion(holidayVersions, childId);
+      return !!sch && !!holiday && parseHolidayRules(holiday.rules).length > 0 && holidayApplies(sch, holiday);
+    }
+
     async function onSignAmendment(id) {
       const amendment = versions.find(v => v.id === id);
       if (!amendment) return;
-      const notifyAgreed = () => notifySchedule("Custody schedule agreed",
-        `${me?.name} countersigned the change to ${memberName(amendment.child_id)}'s schedule. It's now in force.`,
-        { view: "schedule" });
+      const hadHoliday = holidayInUse(amendment.child_id);
+      // Called after the reload: signing a schedule together can stop a
+      // holiday schedule you have not both signed, so both parents are told.
+      const notifyAgreed = () => {
+        const paused = hadHoliday && !holidayInUse(amendment.child_id);
+        notifySchedule("Custody schedule agreed",
+          `${me?.name} countersigned the change to ${memberName(amendment.child_id)}'s schedule. It's now in force.`
+            + (paused ? " The holiday schedule has stopped applying until you have both signed it." : ""),
+          { view: "schedule" });
+        if (paused) hubAlert("The holiday schedule has stopped applying. You haven't both signed it. See the Holidays tab.");
+      };
       try {
         const result = await agreeSchedule(id, true);
         // `already_agreed` with `locked` is a retry that finished the job (see
@@ -3584,24 +3630,30 @@
      * up before this parent had joined, which took effect on their signature
      * alone.
      *
-     * Nothing about the schedule changes: the hub adds this parent's signature
-     * and the date, and that is all. The terms are sent back with it, so the
+     * The schedule's terms do not change. A holiday schedule only one parent
+     * has signed stops applying, because both have now signed the schedule it
+     * would override (see holidayApplies). The terms are sent back, so the
      * hub refuses if what is in force is not what this screen showed. There is
      * no declining here — a schedule in force is changed by proposing a change.
      */
     async function onCountersignInForce(id) {
       const version = versions.find(v => v.id === id);
       if (!version) return;
+      const holiday = agreedVersion(holidayVersions, version.child_id);
+      const pausesHoliday = !!holiday && parseHolidayRules(holiday.rules).length > 0 && versionSignatures(holiday) !== "both";
       const ok = await hubConfirm({
         message: `Countersign ${memberName(version.child_id)}'s schedule?`,
         description: `${patternLabel(version)}, with custody days counted in ${version.timezone ?? "UTC"}. `
-          + "It is already in force and stays exactly as it is; this records that you agree to it. "
+          + "It is already in force and its terms stay exactly as they are; this records that you agree to it. "
+          + (pausesHoliday ? "The holiday schedule, which only one parent has signed, stops applying until you have both signed it. " : "")
           + "If it is not what you agreed, cancel and propose a change instead.",
         confirmLabel: "Countersign",
       });
       if (!ok) return;
       const notifyCountersigned = () => notifySchedule("Custody schedule countersigned",
-        `${me?.name} countersigned ${memberName(version.child_id)}'s schedule. It was already in force and has not changed.`,
+        `${me?.name} countersigned ${memberName(version.child_id)}'s schedule. ${pausesHoliday
+          ? "Its terms have not changed. The holiday schedule now waits for both signatures."
+          : "It was already in force and has not changed."}`,
         { view: "setup" });
       try {
         const result = await agreeSchedule(id, true, undefined, scheduleSnapshot(version));

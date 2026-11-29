@@ -451,7 +451,48 @@ export function lockedSwapOverrides(swaps) {
       end_date: s.end_date,
       parent_id: s.to_parent_id,
       created_at: s.locked_at ?? "",
+      signers: [s.requester_id, s.responder_id],
     }));
+}
+
+/**
+ * Whether a locked swap counts on this schedule: both parents it names signed
+ * the swap, and the days go to one of them. The hub's own rule
+ * (`exceptionBinds`). A swap can lock and later stop counting, when the parents
+ * agree a schedule naming someone who never signed it.
+ */
+export function swapCounts(schedule, override) {
+  const parents = [schedule?.parent_a_id, schedule?.parent_b_id];
+  return parents.every((id) => !!id && !!override.signers?.includes(id)) && parents.includes(override.parent_id);
+}
+
+/**
+ * Whether an agreed holiday schedule applies to this schedule: the parents who
+ * signed the schedule both signed it, or they have not both signed the schedule
+ * either. The hub's own rule (`recurringBinds`). Alone in the space, one
+ * parent's signature puts both in force; once both have signed the schedule, a
+ * holiday schedule one of them never signed does not apply. The signers are
+ * compared, not counted: a parent's place in the space can change hands.
+ */
+export function holidayApplies(schedule, holiday) {
+  if (versionSignatures(schedule) !== "both") return true;
+  if (versionSignatures(holiday) !== "both") return false;
+  const signed = [holiday.household_a_id, holiday.household_b_id];
+  return signed.includes(schedule.household_a_id) && signed.includes(schedule.household_b_id);
+}
+
+/**
+ * Holiday rules moved from one pair of parents to another. A rule names a
+ * parent by tag, so keeping its tags while the parents change would hand one
+ * parent's holidays to the other. Someone not in the new pair is left unset,
+ * which is the regular schedule, for the person editing to choose.
+ */
+export function retagHolidayRules(rules, [fromA, fromB], [toA, toB]) {
+  const tag = (old) => {
+    const id = old === "a" ? fromA : old === "b" ? fromB : null;
+    return !id ? null : id === toA ? "a" : id === toB ? "b" : null;
+  };
+  return rules.map((rule) => ({ ...rule, even_years: tag(rule.even_years), odd_years: tag(rule.odd_years) }));
 }
 
 /**
@@ -610,13 +651,13 @@ export function effectiveForDate(schedule, overrides, dateStr, holiday = null) {
   const day = toDayNumber(dateStr);
   let winner = null;
   for (const ov of overrides || []) {
-    if (ov.child_id !== schedule.child_id) continue;
+    if (ov.child_id !== schedule.child_id || !swapCounts(schedule, ov)) continue;
     if (day < toDayNumber(ov.start_date) || day > toDayNumber(ov.end_date)) continue;
     if (!winner || String(ov.created_at) > String(winner.created_at)) winner = ov;
   }
   if (winner) return { parent_id: winner.parent_id, source: "override", override_id: winner.id };
   // The agreed holiday schedule sits above the rotation and beneath a swap.
-  const held = holiday && holiday.child_id === schedule.child_id ? holidayForDate(holiday, dateStr) : null;
+  const held = holiday && holiday.child_id === schedule.child_id && holidayApplies(schedule, holiday) ? holidayForDate(holiday, dateStr) : null;
   if (held) return { parent_id: held.parent_id, source: "holiday", label: held.rule.label };
   return { parent_id: baseParentForDate(schedule, dateStr), source: "schedule" };
 }
@@ -1063,6 +1104,7 @@ export function mergeScheduleVersion(amendment = {}, agreement) {
     status,
     // Which seats exist, as opposed to which have signed: an empty second seat
     // is how a version agreed on one signature is told from one both signed.
+    household_a_id: agreement?.household_a_id ?? amendment.household_a_id ?? null,
     household_b_id: agreement?.household_b_id ?? amendment.household_b_id ?? null,
     household_a_agreed: agreement?.household_a_agreed ? 1 : 0,
     household_b_agreed: agreement?.household_b_agreed ? 1 : 0,
@@ -1860,6 +1902,7 @@ export function mergeHolidayVersion(amendment = {}, agreement) {
     ...terms,
     id: agreement?.id ?? amendment.id,
     status: agreement?.status ?? "draft",
+    household_a_id: agreement?.household_a_id ?? amendment.household_a_id ?? null,
     household_b_id: agreement?.household_b_id ?? amendment.household_b_id ?? null,
     household_a_agreed: agreement?.household_a_agreed ? 1 : 0,
     household_b_agreed: agreement?.household_b_agreed ? 1 : 0,

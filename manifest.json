@@ -1034,7 +1034,7 @@
       {
         "id": "agreed_holidays",
         "title": "Agreed holiday schedule",
-        "description": "The holiday rules in force today for each child: when each holiday falls, in words, and which parent has it in even and odd years. A proposal the other parent has not yet signed is listed too, marked as not in force. Not filtered by date; the history below holds every earlier version.",
+        "description": "The agreed holiday rules for each child: when each holiday falls, in words, and which parent has it in even and odd years. Once both parents have signed the schedule, rules apply only if those same two parents have both signed them too. A proposal the other parent has not yet signed is listed too, marked as not in force. Not filtered by date; the history below holds every earlier version.",
         "source": {
           "kind": "sql",
           "query": "SELECT child_id AS child, COALESCE(value->>'label', 'None: this ends the holiday schedule') AS holiday, value AS falls, CASE value->>'even_years' WHEN 'a' THEN parent_a_id WHEN 'b' THEN parent_b_id END AS even_years, CASE value->>'odd_years' WHEN 'a' THEN parent_a_id WHEN 'b' THEN parent_b_id END AS odd_years, value->>'exchange_time' AS exchange_time, agreed_at AS in_force_since, proposed_by AS proposed_by, rationale AS rationale, CASE status WHEN 'agreed' THEN 'Agreed' || CASE WHEN household_a_agreed = 1 AND household_b_agreed = 1 THEN ', signed by both parents' ELSE ', signed by one parent' END || CASE WHEN countersigned_at IS NOT NULL THEN ' (second signature ' || substr(countersigned_at, 1, 10) || ')' ELSE '' END ELSE 'Proposed, not in force' END AS state FROM app_co_parenting__holiday_versions LEFT JOIN json_each(CASE WHEN json_valid(rules) THEN rules ELSE '[]' END) WHERE status IN ('agreed','pending') AND child_id IS NOT NULL ORDER BY child_id, (agreed_at IS NULL), agreed_at, key"
@@ -1131,10 +1131,10 @@
       {
         "id": "schedule_changes",
         "title": "Schedule changes",
-        "description": "Every countersigned exception to the standing rotation, with the terms exactly as frozen when both parents agreed.",
+        "description": "Every countersigned exception to the standing rotation, with the two people who signed it and its terms exactly as frozen when they did. One applies only while both parents on the agreed schedule are the two who signed it, so a listed change may not apply to the current schedule.",
         "source": {
           "kind": "sql",
-          "query": "SELECT start_date AS start_date, end_date AS end_date, child_id AS child, to_parent_id AS parent, note AS reason, requester_id AS requested_by, locked_at AS locked_at FROM app_co_parenting__swap_agreements WHERE status = 'locked' AND start_date >= :range_start AND start_date <= :range_end ORDER BY start_date"
+          "query": "SELECT start_date AS start_date, end_date AS end_date, child_id AS child, to_parent_id AS parent, note AS reason, requester_id AS requested_by, responder_id AS agreed_by, locked_at AS locked_at FROM app_co_parenting__swap_agreements WHERE status = 'locked' AND start_date >= :range_start AND start_date <= :range_end ORDER BY start_date"
         },
         "columns": [
           {
@@ -1164,6 +1164,10 @@
           {
             "key": "requested_by",
             "label": "Requested by",
+            "format": "member"
+          }, {
+            "key": "agreed_by",
+            "label": "Agreed by",
             "format": "member"
           },
           {
@@ -1241,7 +1245,7 @@
       {
         "id": "swap_requests",
         "title": "Swap requests",
-        "description": "Requested schedule changes and how each was answered. The outcome and terms are the countersigned agreement's wherever one exists (\"locked\" means both parents confirmed it), not the request's own editable copy.",
+        "description": "Requested schedule changes and how each was answered. The outcome and terms are the countersigned agreement's wherever one exists (\"locked\" means both people named confirmed it), not the request's own editable copy.",
         "source": {
           "kind": "sql",
           "query": "SELECT r.created_at AS created_at, COALESCE(a.child_id, r.child_id) AS child, COALESCE(a.start_date, r.start_date) AS start_date, COALESCE(a.end_date, r.end_date) AS end_date, r.requester_id AS requester, r.responder_id AS responder, COALESCE(a.to_parent_id, r.to_parent_id) AS to_parent, COALESCE(a.status, r.status) AS status, COALESCE(a.note, r.note) AS note FROM app_co_parenting__swap_requests r LEFT JOIN app_co_parenting__swap_agreements a ON a.id = r.id WHERE r.created_at >= :range_start AND substr(r.created_at, 1, 10) <= substr(:range_end, 1, 10) ORDER BY r.created_at"
@@ -1440,7 +1444,7 @@
       {
         "id": "holiday_schedule",
         "title": "Holiday schedule history",
-        "description": "Every holiday schedule that has been in force for each child, one line per holiday, exactly as frozen when it was agreed: when the holiday falls, which parent has it in even and in odd years, whether both parents signed the schedule, and whether it was later superseded. A blank parent means that year follows the regular rotation.",
+        "description": "Every holiday schedule that has been agreed for each child, one line per holiday, exactly as frozen when it was agreed: when the holiday falls, which parent has it in even and in odd years, whether both parents signed the schedule, and whether it was later superseded. A blank parent means that year follows the regular rotation.",
         "source": {
           "kind": "sql",
           "query": "SELECT agreed_at AS agreed_at, child_id AS child, COALESCE(value->>'label', 'None: this ended the holiday schedule') AS holiday, value AS falls, CASE value->>'even_years' WHEN 'a' THEN parent_a_id WHEN 'b' THEN parent_b_id END AS even_years, CASE value->>'odd_years' WHEN 'a' THEN parent_a_id WHEN 'b' THEN parent_b_id END AS odd_years, value->>'exchange_time' AS exchange_time, proposed_by AS proposed_by, rationale AS rationale, status || CASE WHEN household_a_agreed = 1 AND household_b_agreed = 1 THEN ', signed by both parents' ELSE ', signed by one parent' END || CASE WHEN countersigned_at IS NOT NULL THEN ' (second signature ' || substr(countersigned_at, 1, 10) || ')' ELSE '' END AS state FROM app_co_parenting__holiday_versions LEFT JOIN json_each(CASE WHEN json_valid(rules) THEN rules ELSE '[]' END) WHERE status IN ('agreed','superseded') AND agreed_at >= :range_start AND substr(agreed_at, 1, 10) <= substr(:range_end, 1, 10) ORDER BY agreed_at, key"

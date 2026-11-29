@@ -26,7 +26,7 @@ import {
   groupNotesByTransition,
   notesForTransition, describeScheduleChange,
   draftProposalTerms, draftSendBlocker,
-  soleCoParentCandidate, lockedSwapOverrides, mergeSwapRecord, canMemberAgreeToSwap,
+  soleCoParentCandidate, lockedSwapOverrides, holidayApplies, retagHolidayRules, mergeSwapRecord, canMemberAgreeToSwap,
   pairingState, messagesCoParent, hubMessagesUrl,
   recentTransitions, exchangeOutcome, actualParentForDay, parentingTimeSummary,
   HOLIDAY_PRESETS, easterSunday, holidaySpan, holidayForDate, nextHolidayOccurrence, describeHolidayRule,
@@ -514,7 +514,7 @@ describe("overrides", () => {
   it("an override wins over the base rotation within its range", () => {
     const overrides = [
       { id: "ov1", child_id: "kid-1", start_date: "2026-01-05", end_date: "2026-01-06",
-        parent_id: PB, created_at: "2026-01-01T00:00:00Z" },
+        parent_id: PB, created_at: "2026-01-01T00:00:00Z", signers: [PA, PB] },
     ];
     // day 0 base is A, override flips to B
     expect(effectiveForDate(s, overrides, "2026-01-05")).toMatchObject({ parent_id: PB, source: "override" });
@@ -524,16 +524,16 @@ describe("overrides", () => {
   it("ignores overrides for other children", () => {
     const overrides = [
       { id: "ov1", child_id: "OTHER", start_date: "2026-01-05", end_date: "2026-01-06",
-        parent_id: PB, created_at: "2026-01-01T00:00:00Z" },
+        parent_id: PB, created_at: "2026-01-01T00:00:00Z", signers: [PA, PB] },
     ];
     expect(effectiveForDate(s, overrides, "2026-01-05")).toMatchObject({ parent_id: PA, source: "schedule" });
   });
   it("the latest-created override wins when ranges overlap", () => {
     const overrides = [
       { id: "old", child_id: "kid-1", start_date: "2026-01-05", end_date: "2026-01-10",
-        parent_id: PB, created_at: "2026-01-01T00:00:00Z" },
+        parent_id: PB, created_at: "2026-01-01T00:00:00Z", signers: [PA, PB] },
       { id: "new", child_id: "kid-1", start_date: "2026-01-06", end_date: "2026-01-07",
-        parent_id: PA, created_at: "2026-01-02T00:00:00Z" },
+        parent_id: PA, created_at: "2026-01-02T00:00:00Z", signers: [PA, PB] },
     ];
     expect(effectiveForDate(s, overrides, "2026-01-06")).toMatchObject({ parent_id: PA, override_id: "new" });
     expect(effectiveForDate(s, overrides, "2026-01-08")).toMatchObject({ parent_id: PB, override_id: "old" });
@@ -546,7 +546,7 @@ describe("effectiveForDate precedence", () => {
   const july4 = { id: "july4", label: "Independence Day", kind: "fixed", month: 7, day: 4, even_years: "a", odd_years: "a" };
   const holiday = { child_id: "kid", parent_a_id: "mom", parent_b_id: "dad", rules: JSON.stringify([july4]) };
   const ov = (id, parent_id, created_at, over = {}) => ({
-    id, child_id: "kid", start_date: "2026-07-03", end_date: "2026-07-05", parent_id, created_at, ...over,
+    id, child_id: "kid", start_date: "2026-07-03", end_date: "2026-07-05", parent_id, created_at, signers: ["mom", "dad"], ...over,
   });
 
   it("resolves override over holiday over the rotation, each exactly", () => {
@@ -601,10 +601,71 @@ describe("effectiveForDate precedence", () => {
   });
 });
 
+describe("what may move a day on the grid", () => {
+  // The hub's rule (exceptionBinds and recurringBinds in cycle-projection.ts).
+  // The grid works out today onward itself, so it has to agree.
+  const weeks = [..."aaaaaaabbbbbbb"];
+  const schedule = {
+    child_id: "kid", parent_a_id: "A", parent_b_id: "B", cycle: weeks, cycle_length: 14, anchor_date: "2026-11-23",
+    household_a_agreed: 1, household_b_agreed: 1,
+  };
+  const locked = (over = {}) => ({
+    id: "s", status: "locked", child_id: "kid", start_date: "2026-11-30", end_date: "2099-01-01",
+    requester_id: "A", responder_id: "B", to_parent_id: "A", locked_at: "2026-11-01", ...over,
+  });
+  const on = (swaps, sch = schedule) => effectiveForDate(sch, lockedSwapOverrides(swaps), "2026-12-01");
+
+  it("counts a swap both parents signed, for either of them", () => {
+    expect(on([locked()])).toMatchObject({ parent_id: "A", source: "override" });
+    expect(on([locked({ requester_id: "B", responder_id: "A" })])).toMatchObject({ parent_id: "A", source: "override" });
+  });
+
+  it("ignores one another adult signed, one for somebody else, and one with a parent missing", () => {
+    expect(on([locked({ responder_id: "Step" })])).toMatchObject({ parent_id: "B", source: "schedule" });
+    expect(on([locked({ to_parent_id: "Step" })])).toMatchObject({ parent_id: "B", source: "schedule" });
+    expect(on([locked()], { ...schedule, parent_b_id: null }).source).toBe("schedule");
+  });
+
+  it("does not let a later one that does not count hide one that does", () => {
+    expect(on([locked(), locked({ id: "late", responder_id: "Step", to_parent_id: "Step", locked_at: "2026-11-20" })]))
+      .toMatchObject({ parent_id: "A", override_id: "s" });
+  });
+
+  it("holds back a holiday schedule one parent signed once both have signed the schedule", () => {
+    const rule = { id: "all", label: "All year", kind: "range", start: { month: 1, day: 1 }, end: { month: 12, day: 31 }, even_years: "a", odd_years: "a" };
+    const holiday = { child_id: "kid", parent_a_id: "A", parent_b_id: "B", rules: [rule], household_a_agreed: 1, household_b_agreed: 0 };
+    const source = (sch, hol) => effectiveForDate(sch, [], "2026-12-01", hol).source;
+    const alone = { ...schedule, household_b_agreed: 0 };
+    expect(source(schedule, holiday)).toBe("schedule");
+    expect(source(schedule, { ...holiday, household_b_agreed: 1 })).toBe("holiday");
+    expect(source(alone, holiday)).toBe("holiday");
+    expect(holidayApplies(schedule, holiday)).toBe(false);
+    expect(holidayApplies(alone, holiday)).toBe(true);
+  });
+
+  it("asks for these parents' signatures, not any two", () => {
+    // A seat can change hands: what its last holder signed, the new one did not.
+    const seats = (household_a_id, household_b_id) => ({ household_a_id, household_b_id, household_a_agreed: 1, household_b_agreed: 1 });
+    expect(holidayApplies(seats("hA", "hB"), seats("hB", "hA"))).toBe(true);
+    expect(holidayApplies(seats("hA", "hB"), seats("hA", "hOther"))).toBe(false);
+    expect(mergeHolidayVersion({ id: "h" }, { status: "agreed", ...seats("hA", "hB") })).toMatchObject(seats("hA", "hB"));
+    expect(mergeScheduleVersion({ id: "v" }, { status: "agreed", ...seats("hA", "hB") })).toMatchObject(seats("hA", "hB"));
+  });
+
+  it("keeps each holiday with its own parent when the schedule's parents change", () => {
+    const rules = [{ id: "x", even_years: "a", odd_years: "b" }, { id: "y", even_years: null, odd_years: "a" }];
+    // Was a = B and b = Grandma; the schedule now has a = A and b = B.
+    expect(retagHolidayRules(rules, ["B", "Grandma"], ["A", "B"])).toEqual([
+      { id: "x", even_years: "b", odd_years: null }, { id: "y", even_years: null, odd_years: "b" },
+    ]);
+    expect(retagHolidayRules(rules, ["A", "B"], ["A", "B"])).toEqual(rules);
+  });
+});
+
 describe("lockedSwapOverrides", () => {
   const swap = (over = {}) => ({
     id: "sw-1", child_id: "kid-1", start_date: "2026-01-05", end_date: "2026-01-06",
-    to_parent_id: PB, status: "locked", locked_at: "2026-01-02T00:00:00Z", ...over,
+    requester_id: PA, responder_id: PB, to_parent_id: PB, status: "locked", locked_at: "2026-01-02T00:00:00Z", ...over,
   });
 
   it("a locked swap is the only thing that moves a day off the rotation", () => {
@@ -857,7 +918,7 @@ describe("mergeBlocks", () => {
     const s = schedule();
     const overrides = [
       { id: "ov", child_id: "kid-1", start_date: "2026-01-07", end_date: "2026-01-07",
-        parent_id: PB, created_at: "2026-01-01T00:00:00Z" },
+        parent_id: PB, created_at: "2026-01-01T00:00:00Z", signers: [PA, PB] },
     ];
     const blocks = mergeBlocks(assignmentsForRange(s, overrides, "2026-01-05", "2026-01-11"));
     expect(blocks).toEqual([
@@ -1203,7 +1264,7 @@ describe("buildCustodyDays", () => {
   it("applies overrides and records them as the row's source", () => {
     const ov = {
       id: "ov-1", child_id: "kid-1", start_date: "2026-01-06", end_date: "2026-01-07",
-      parent_id: PB, created_at: "2026-01-01T00:00:00Z",
+      parent_id: PB, created_at: "2026-01-01T00:00:00Z", signers: [PA, PB],
     };
     const rows = buildCustodyDays([schedule()], [ov], opts("2026-01-06", "2026-01-10"));
     expect(rows.map((r) => r.source)).toEqual(
@@ -1218,7 +1279,7 @@ describe("buildCustodyDays", () => {
       .toHaveLength(0);
     const foreign = {
       id: "ov-2", child_id: "other-kid", start_date: "2026-01-06", end_date: "2026-01-07",
-      parent_id: PB, created_at: "2026-01-01T00:00:00Z",
+      parent_id: PB, created_at: "2026-01-01T00:00:00Z", signers: [PA, PB],
     };
     const rows = buildCustodyDays([schedule()], [foreign], opts("2026-01-06", "2026-01-10"));
     expect(rows.every((r) => r.source === "schedule")).toBe(true);
@@ -1698,7 +1759,7 @@ describe("a version's effective window", () => {
 
   it("does not let a swap resurrect a day outside the window", () => {
     // The projector clamps to the window before it looks at exceptions.
-    const ov = [{ id: "o", child_id: "kid-1", start_date: "2026-03-05", end_date: "2026-03-06", parent_id: PA, created_at: "x" }];
+    const ov = [{ id: "o", child_id: "kid-1", start_date: "2026-03-05", end_date: "2026-03-06", parent_id: PA, created_at: "x", signers: [PA, PB] }];
     expect(effectiveForDate(ended, ov, "2026-03-05")).toEqual({ parent_id: null, source: "schedule" });
   });
 
@@ -2557,7 +2618,7 @@ describe("calendar with a holiday schedule", () => {
     expect(effectiveForDate(sch, [], "2026-07-04", holiday)).toMatchObject({ parent_id: "mom", source: "holiday", label: "Independence Day" });
   });
   it("puts a locked swap above the holiday", () => {
-    const swap = [{ id: "s", child_id: "kid", start_date: "2026-07-04", end_date: "2026-07-04", parent_id: "dad", created_at: "t" }];
+    const swap = [{ id: "s", child_id: "kid", start_date: "2026-07-04", end_date: "2026-07-04", parent_id: "dad", created_at: "t", signers: ["dad", "mom"] }];
     expect(effectiveForDate(sch, swap, "2026-07-04", holiday)).toMatchObject({ parent_id: "dad", source: "override" });
   });
   it("ignores another child's holiday schedule", () => {
