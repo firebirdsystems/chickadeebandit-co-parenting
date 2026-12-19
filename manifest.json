@@ -1131,10 +1131,10 @@
       {
         "id": "schedule_changes",
         "title": "Schedule changes",
-        "description": "Every countersigned exception to the standing rotation, with the two people who signed it and its terms exactly as frozen when they did. One applies only while both parents on the agreed schedule are the two who signed it, so a listed change may not apply to the current schedule.",
+        "description": "Every countersigned exception overlapping the selected dates, with the two people who signed it and its terms exactly as frozen when they did. One applies only while both parents on the agreed schedule are the two who signed it, so a listed change may not apply to the current schedule.",
         "source": {
           "kind": "sql",
-          "query": "SELECT start_date AS start_date, end_date AS end_date, child_id AS child, to_parent_id AS parent, note AS reason, requester_id AS requested_by, responder_id AS agreed_by, locked_at AS locked_at FROM app_co_parenting__swap_agreements WHERE status = 'locked' AND start_date >= :range_start AND start_date <= :range_end ORDER BY start_date"
+          "query": "SELECT start_date AS start_date, end_date AS end_date, child_id AS child, to_parent_id AS parent, note AS reason, requester_id AS requested_by, responder_id AS agreed_by, locked_at AS locked_at FROM app_co_parenting__swap_agreements WHERE status = 'locked' AND end_date >= :range_start AND start_date <= :range_end ORDER BY start_date, id"
         },
         "columns": [
           {
@@ -1248,7 +1248,7 @@
         "description": "Requested schedule changes and how each was answered. The outcome and terms are the countersigned agreement's wherever one exists (\"locked\" means both people named confirmed it), not the request's own editable copy.",
         "source": {
           "kind": "sql",
-          "query": "SELECT r.created_at AS created_at, COALESCE(a.child_id, r.child_id) AS child, COALESCE(a.start_date, r.start_date) AS start_date, COALESCE(a.end_date, r.end_date) AS end_date, r.requester_id AS requester, r.responder_id AS responder, COALESCE(a.to_parent_id, r.to_parent_id) AS to_parent, COALESCE(a.status, r.status) AS status, COALESCE(a.note, r.note) AS note FROM app_co_parenting__swap_requests r LEFT JOIN app_co_parenting__swap_agreements a ON a.id = r.id WHERE r.created_at >= :range_start AND substr(r.created_at, 1, 10) <= substr(:range_end, 1, 10) ORDER BY r.created_at"
+          "query": "SELECT r.created_at AS created_at, COALESCE(a.child_id, r.child_id) AS child, COALESCE(a.start_date, r.start_date) AS start_date, COALESCE(a.end_date, r.end_date) AS end_date, COALESCE(a.requester_id, r.requester_id) AS requester, COALESCE(a.responder_id, r.responder_id) AS responder, COALESCE(a.to_parent_id, r.to_parent_id) AS to_parent, COALESCE(a.status, r.status) AS status, CASE WHEN a.id IS NOT NULL THEN a.note ELSE r.note END AS note FROM app_co_parenting__swap_requests r LEFT JOIN app_co_parenting__swap_agreements a ON a.id = r.id WHERE r.created_at >= :range_start AND substr(r.created_at, 1, 10) <= substr(:range_end, 1, 10) ORDER BY r.created_at"
         },
         "columns": [
           {
